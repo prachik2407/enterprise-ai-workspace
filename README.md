@@ -2,7 +2,11 @@
 
 Ask questions about PDFs, policies and spreadsheets, then open the source behind each answer. The signed-in workspace supports **Azure OpenAI** for retrieval-augmented generation (RAG) and **hybrid search** with BM25 and MiniLM. **LangGraph** routes spreadsheet calculations directly to Python.
 
-[Sample questions](#sample-questions) · [How it works](#how-it-works) · [Run locally](#run-locally) · [Deployment guide](docs/OPERATIONS.md)
+[**Open the live workspace**](https://enterprise-ai-workspace-ha8b.onrender.com/) · [Sample questions](#sample-questions) · [How it works](#how-it-works) · [Run locally](#run-locally) · [Deployment guide](docs/OPERATIONS.md)
+
+**Try Azure AI** → create an account → **Try the handbook** → send the suggested question. Expand the citation to compare the answer with section 2. You can also upload a non-sensitive document of your own. Guests can search the samples and calculate spreadsheet totals without signing in.
+
+The hosted workspace allows up to 10 Azure requests per account and 50 across the site per UTC day. Each account can upload three files a day, up to 5 MB each. The handbook counts as a file. Documents and chats expire after 24 hours. Azure receives the question and selected passages. Use fictional data.
 
 > **How often can I work from home?**
 >
@@ -105,7 +109,7 @@ With Ollama running locally, run `ollama pull qwen2.5:3b` once. Start the app wi
 
 ## Deployment and testing
 
-The [Render Blueprint](render.yaml) runs the [Docker image](Dockerfile) with `PUBLIC_DEMO=true`. This configuration serves only the sample files. It disables registration, uploads and model calls. No Azure credentials are needed for the public demo. The [operations guide](docs/OPERATIONS.md) covers deployment, private hosting and troubleshooting.
+The [Docker image](Dockerfile) defaults to samples only. The hosted app combines the guest demo with signed-in workspaces on one [Render service](render.yaml). Neon PostgreSQL stores accounts, parsed documents, conversations and daily usage. The server runs quantized MiniLM through ONNX Runtime and rebuilds the in-memory Chroma index on demand. See the [operations guide](docs/OPERATIONS.md) for setup, limits and recovery.
 
 [GitHub Actions](.github/workflows/checks.yml) runs the backend tests, checks the public demo, builds the frontend and Docker image, then verifies the running container's health endpoint and homepage.
 

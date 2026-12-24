@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app import config
+from app import config, limits
 from app.database import User, database, uid
 
 router = APIRouter(prefix="/api/v1/auth", tags=["Account"])
@@ -30,9 +30,10 @@ class Register(Login):
 
 def password_hash(password: str, salt=None) -> str:
     salt = salt or os.urandom(16)
-    key = hashlib.scrypt(
-        password.encode(), salt=salt, n=2**15, r=8, p=1, maxmem=64 * 1024**2
-    )
+    with limits.heavy():
+        key = hashlib.scrypt(
+            password.encode(), salt=salt, n=2**15, r=8, p=1, maxmem=64 * 1024**2
+        )
     return salt.hex() + "." + key.hex()
 
 
@@ -77,7 +78,15 @@ def start_session(user, response):
 
 
 @router.post("/register", status_code=201)
-def register(data: Register, response: Response, db: Session = Depends(database)):
+def register(
+    data: Register,
+    request: Request,
+    response: Response,
+    db: Session = Depends(database),
+):
+    limits.throttle(
+        "registration", 4, request.client.host if request.client else "", 12
+    )
     if config.INVITE and not hmac.compare_digest(
         config.INVITE.encode(), data.code.encode()
     ):
@@ -87,6 +96,11 @@ def register(data: Register, response: Response, db: Session = Depends(database)
     name = data.full_name.strip()
     if not name or "\x00" in name or len(data.email) > 254:
         raise HTTPException(422, "Check your name and email.")
+    if config.PORTFOLIO and not limits.increment(db, "signups", 30, limits.day()):
+        raise HTTPException(
+            429,
+            "New accounts are paused until midnight UTC. You can still use the sample workspace.",
+        )
     user = User(
         full_name=name,
         email=data.email.lower(),
@@ -104,7 +118,11 @@ def register(data: Register, response: Response, db: Session = Depends(database)
 
 
 @router.post("/login")
-def login(data: Login, response: Response, db: Session = Depends(database)):
+def login(
+    data: Login, request: Request, response: Response, db: Session = Depends(database)
+):
+    limits.throttle("login", 10, request.client.host if request.client else "", 30)
+    limits.throttle("login_email", 5, data.email.lower(), 30)
     user = db.scalar(select(User).where(User.email == data.email.lower()))
     salt = bytes.fromhex(user.password_hash.split(".")[0]) if user else None
     candidate = password_hash(data.password, salt)

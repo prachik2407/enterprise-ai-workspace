@@ -7,6 +7,7 @@ from typing import Any, TypedDict
 from langchain_core.prompts import ChatPromptTemplate
 from langgraph.graph import END, START, StateGraph
 
+from app import config, limits
 from app.ai.retrieval import retrieve
 from app.ai.tables import calculate, operation
 
@@ -53,8 +54,9 @@ def provider(engine):
             model=os.environ["AZURE_OPENAI_CHAT_DEPLOYMENT"],
             base_url=root + "/",
             api_key=os.environ["AZURE_OPENAI_API_KEY"],
-            timeout=45,
-            max_retries=1,
+            timeout=22,
+            max_retries=0,
+            max_completion_tokens=240,
         )
     if engine != "ollama":
         raise ValueError("Unsupported provider")
@@ -96,13 +98,34 @@ def answer(state):
             )
         }
     context = "\n\n".join(f"[{i}] {h['text']}" for i, h in enumerate(hits, 1))
-    chain = PROMPT | provider(state["engine"])
-    response = chain.invoke(
-        {
-            "question": state["question"],
-            "context": context,
+    hosted = config.PORTFOLIO and state["engine"] == "azure"
+
+    def fallback(reason):
+        return {
+            "result": dict(
+                answer=hits[0]["text"],
+                sources=hits[:1],
+                mode=reason + " · Source excerpt",
+            )
         }
-    )
+
+    if hosted:
+        reason = limits.reserve_ai(state["owner"])
+        if reason:
+            return fallback(reason)
+    try:
+        chain = PROMPT | provider(state["engine"])
+        response = chain.invoke(
+            {
+                "question": state["question"],
+                "context": context,
+            }
+        )
+    except Exception as exc:
+        if not hosted:
+            raise
+        print("Azure generation failed", type(exc).__name__)
+        return fallback("Azure unavailable")
     content = response.content if isinstance(response.content, str) else response.text
     content = content.strip()
     if content.upper().startswith("INSUFFICIENT"):

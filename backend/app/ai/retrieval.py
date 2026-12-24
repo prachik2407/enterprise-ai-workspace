@@ -4,6 +4,7 @@ import math
 import re
 from collections import Counter
 
+from app import config
 from app.ai.vectorstores import chroma_store
 
 STOP = set(
@@ -146,7 +147,13 @@ def retrieve(question, docs, owner, semantic):
     n = len(items)
     df = Counter(word for bag in counts for word in bag)
     average = sum(c.total() for c in counts) / n or 1
-    vectors = chroma_store.search(owner, items, question) if semantic else {}
+    # Keep large spreadsheets out of the embedding queue. All rows remain
+    # available to BM25 and exact column arithmetic.
+    pool = items
+    if semantic and config.PORTFOLIO:
+        large = {d.id for d in docs if d.sheet and len(d.chunks) > 80}
+        pool = [p for p in items if p["document_id"] not in large]
+    vectors = chroma_store.search(owner, pool, question) if semantic and pool else {}
     ranked = []
     for item, bag in zip(items, counts):
         common = query.intersection(bag)

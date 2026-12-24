@@ -10,6 +10,10 @@ index_lock = RLock()
 
 @lru_cache(maxsize=1)
 def model():
+    if config.PORTFOLIO:
+        from app.ai.embeddings.compact import MiniLM
+
+        return MiniLM()
     from app.ai.embeddings.huggingface_embeddings import HuggingFaceEmbeddingService
 
     return HuggingFaceEmbeddingService("sentence-transformers/all-MiniLM-L6-v2")
@@ -20,9 +24,14 @@ def collection():
     import chromadb
     from chromadb.config import Settings
 
-    client = chromadb.PersistentClient(
-        path=str(config.DATA / "chroma"), settings=Settings(anonymized_telemetry=False)
-    )
+    if config.PORTFOLIO:
+        # One process, disposable index. SQL always determines visible data.
+        client = chromadb.EphemeralClient(settings=Settings(anonymized_telemetry=False))
+    else:
+        client = chromadb.PersistentClient(
+            path=str(config.DATA / "chroma"),
+            settings=Settings(anonymized_telemetry=False),
+        )
     col = client.get_or_create_collection(
         "eaw_minilm_v1", embedding_function=None, metadata={"hnsw:space": "cosine"}
     )
@@ -30,6 +39,8 @@ def collection():
 
 
 def remove(owner, doc_id):
+    if config.PORTFOLIO and not collection.cache_info().currsize:
+        return
     with index_lock:
         col = collection()
         col.delete(where={"$and": [{"owner": owner}, {"document": doc_id}]})
@@ -59,6 +70,11 @@ def nearest(owner, passages):
 
 
 def search(owner, passages, question):
+    with index_lock:
+        return _search(owner, passages, question)
+
+
+def _search(owner, passages, question):
     model, col = nearest(owner, passages)
     docs = list({p["document_id"] for p in passages})
     results = col.query(

@@ -931,3 +931,59 @@ dialog p {
     font-size: 13px;
   }
 }
+
+.tryAI,
+.secondaryFile {
+  background: #eeeafe;
+  color: #5236b2;
+  font-size: 13px;
+  font-weight: 650;
+  padding: 9px 15px;
+  border-radius: 10px;
+  gap: 7px;
+  white-space: nowrap;
+}
+.tryAI:hover,
+.secondaryFile:hover {
+  background: #e3dafa;
+}
+.secondaryFile {
+  padding: 12px 19px;
+  font-size: 14px;
+}
+.starter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+.remaining {
+  color: #6151a9;
+  margin-left: 3px;
+}
+@media (max-width: 570px) {
+  header:has(.tryAI) .crumb {
+    display: none;
+  }
+  .tryAI {
+    font-size: 12px;
+    padding: 8px 10px;
+  }
+  .crumb {
+    white-space: nowrap;
+  }
+  .mode {
+    white-space: nowrap;
+    padding: 7px 9px;
+  }
+}
+@media (max-width: 400px) {
+  .crumb {
+    display: none;
+  }
+  header {
+    gap: 4px;
+    padding: 0 10px;
+  }
+}

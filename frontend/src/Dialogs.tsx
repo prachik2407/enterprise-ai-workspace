@@ -39,8 +39,10 @@ export function Account({
   close,
   done,
   invite,
+  portfolio,
 }: {
   invite: boolean;
+  portfolio: boolean;
   close: () => void;
   done: (u: User) => void;
 }) {
@@ -64,7 +66,11 @@ export function Account({
     <Dialog close={close} title="Account">
       <Brand />
       <h2>{join ? "Create your workspace" : "Welcome back"}</h2>
-      <p>Sign in to save files and questions on this server.</p>
+      <p>
+        {portfolio
+          ? "Use a new password and non-sensitive files. Questions and matching text go to Azure. Files and chats expire after 24 hours. Your account stays until you delete it."
+          : "Sign in to save files and questions on this server."}
+      </p>
       <form onSubmit={submit} className="account">
         {join && (
           <label>

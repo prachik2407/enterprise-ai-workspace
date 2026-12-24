@@ -9,6 +9,8 @@
 !frontend/src/**
 !backend/
 !backend/requirements.txt
+!backend/requirements-portfolio.txt
+!backend/fetch_minilm.py
 !backend/requirements.lock
 !backend/app/
 !backend/app/**

@@ -1,4 +1,8 @@
-# Third-party notices for the compiled interface
+# Third-party notices
+
+The Docker build downloads a tokenizer and quantized ONNX weights from [Xenova/all-MiniLM-L6-v2](https://huggingface.co/Xenova/all-MiniLM-L6-v2/tree/751bff37182d3f1213fa05d7196b954e230abad9), based on [sentence-transformers/all-MiniLM-L6-v2](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2), under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0). See [fetch_minilm.py](backend/fetch_minilm.py) for the pinned revision and file digests.
+
+## Compiled interface
 
 The project uses React, React DOM, Scheduler, Lucide, DM Sans and Manrope. The original license texts follow.
 

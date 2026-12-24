@@ -1,3 +1,7 @@
+import json
+import os
+import subprocess
+import sys
 from contextlib import asynccontextmanager
 from functools import lru_cache
 from pathlib import Path
@@ -11,7 +15,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app import auth, config
+from app import auth, config, limits, retention
 from app.ai import pipeline
 from app.ai.vectorstores import chroma_store
 from app.database import Base, Document, Exchange, database, engine
@@ -40,11 +44,15 @@ async def lifespan(app):
     if not config.PUBLIC:
         Base.metadata.create_all(engine)
     samples()
-    yield
+    if config.PORTFOLIO and config.SEMANTIC:
+        chroma_store.model()
+        chroma_store.collection()
+    with retention.cleanup_worker():
+        yield
     engine.dispose()
 
 
-app = FastAPI(title="Enterprise AI Workspace", version="2.0", lifespan=lifespan)
+app = FastAPI(title="Enterprise AI Workspace", version="3.0", lifespan=lifespan)
 private = APIRouter(prefix="/api/v1")
 api = APIRouter(prefix="/api/v1")
 
@@ -89,6 +97,10 @@ async def validation_error(request, exc):
 def health():
     return dict(
         status="ok",
+        portfolio=config.PORTFOLIO,
+        max_docs=config.MAX_DOCS,
+        retention_hours=config.RETENTION // 3600 if config.PORTFOLIO else None,
+        daily_ai_limit=config.DAILY_PER_USER if config.PORTFOLIO else None,
         public_demo=config.PUBLIC,
         invite_required=not config.PUBLIC and bool(config.INVITE),
         answer_mode=config.ENGINE,
@@ -103,6 +115,8 @@ def owned(db, user, doc_id=None):
         .where(Document.owner == user.id)
         .order_by(Document.created.desc())
     )
+    if config.PORTFOLIO:
+        statement = statement.where(Document.created > retention.cutoff())
     if doc_id:
         statement = statement.where(Document.id == doc_id)
     docs = list(db.scalars(statement))
@@ -144,56 +158,113 @@ def read(
     return preview(owned(db, user, doc_id)[0], max(1, page))
 
 
+def parse_upload(name, data):
+    if not config.PORTFOLIO or sys.platform != "linux":
+        return parse(name, data)
+    try:
+        worker = subprocess.run(
+            [sys.executable, "-m", "app.parse_worker", name],
+            input=data,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=22,
+            check=True,
+            cwd=config.ROOT,
+            env={
+                k: os.environ[k]
+                for k in ("PATH", "LANG", "OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS")
+                if k in os.environ
+            },
+        )
+        result = json.loads(worker.stdout)
+    except (subprocess.SubprocessError, ValueError):
+        raise InvalidDocument(
+            "Could not process this file within the demo limits. Try a smaller file."
+        ) from None
+    if "error" in result:
+        raise InvalidDocument(result["error"])
+    return result
+
+
+def add_document(name, data, user, db, example=False):
+    limits.throttle("upload", 5, user.id, 15)
+    if len(data) > config.MAX_UPLOAD:
+        raise HTTPException(
+            413, f"Choose a file up to {config.MAX_UPLOAD // 1024**2} MB."
+        )
+    if not name or len(name) > 200 or any(ord(c) < 32 for c in name):
+        raise HTTPException(422, "Use a shorter filename without control characters.")
+    with limits.heavy():
+        if config.PORTFOLIO:
+            db.commit()
+            retention.expire(user.id)
+        try:
+            parsed = parse(name, data) if example else parse_upload(name, data)
+        except InvalidDocument as exc:
+            raise HTTPException(422, str(exc)) from None
+        retention.lock_owner(db, user.id)
+        if (
+            db.scalar(
+                select(func.count())
+                .select_from(Document)
+                .where(Document.owner == user.id)
+            )
+            >= config.MAX_DOCS
+        ):
+            raise HTTPException(
+                409, f"Limit of {config.MAX_DOCS} files reached. Delete a file first."
+            )
+        if config.PORTFOLIO:
+            window = limits.day()
+            if not limits.increment(db, "files", 60, window) or not limits.increment(
+                db, "files:" + user.id, 3, window
+            ):
+                raise HTTPException(
+                    429, "Daily upload limit reached. Try again after midnight UTC."
+                )
+        doc = Document(owner=user.id, **parsed)
+        db.add(doc)
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(409, "This file is already in your library.") from None
+    return doc.summary()
+
+
 @private.post("/documents/upload", status_code=201)
 def upload(
     file: UploadFile, user=Depends(auth.current_user), db: Session = Depends(database)
 ):
-    if (
-        db.scalar(
-            select(func.count()).select_from(Document).where(Document.owner == user.id)
-        )
-        >= config.MAX_DOCS
-    ):
-        raise HTTPException(
-            409, f"Limit of {config.MAX_DOCS} files reached. Delete a file first."
-        )
-    data = file.file.read(config.MAX_UPLOAD + 1)
-    if len(data) > config.MAX_UPLOAD:
-        raise HTTPException(413, "Choose a file up to 8 MB.")
-    name = Path((file.filename or "").replace("\\", "/")).name.strip()
-    if len(name) > 200 or any(ord(c) < 32 for c in name):
-        raise HTTPException(422, "Use a shorter filename without control characters.")
-    try:
-        doc = Document(owner=user.id, **parse(name, data))
-    except InvalidDocument as exc:
-        raise HTTPException(422, str(exc)) from None
-    db.add(doc)
-    try:
-        db.commit()
-    except IntegrityError:
-        db.rollback()
-        raise HTTPException(409, "This file is already in your library.") from None
-    return doc.summary()
+    name = Path((file.filename or "").replace(chr(92), "/")).name.strip()
+    return add_document(name, file.file.read(config.MAX_UPLOAD + 1), user, db)
+
+
+@private.post("/documents/example", status_code=201)
+def example(user=Depends(auth.current_user), db: Session = Depends(database)):
+    file = config.ROOT / "samples" / "People handbook.txt"
+    return add_document(file.name, file.read_bytes(), user, db, True)
+
+
+@private.get("/usage")
+def usage(user=Depends(auth.current_user), db: Session = Depends(database)):
+    return limits.remaining(db, user.id) if config.PORTFOLIO else {"remaining": None}
 
 
 @private.delete("/documents/{doc_id}", status_code=204)
 def remove(
     doc_id: str, user=Depends(auth.current_user), db: Session = Depends(database)
 ):
-    doc = owned(db, user, doc_id)[0]
-    if config.SEMANTIC or (config.DATA / "chroma").exists():
+    with limits.heavy():
+        retention.lock_owner(db, user.id)
+        doc = owned(db, user, doc_id)[0]
         try:
-            chroma_store.remove(user.id, doc_id)
+            retention.remove_document(db, doc)
         except Exception:
             raise HTTPException(
-                503,
-                "Vector cleanup failed. Check semantic dependencies before deleting.",
+                503, "Cleanup failed. Try again before deleting."
             ) from None
-    for exchange in db.scalars(select(Exchange).where(Exchange.owner == user.id)):
-        if any(s["document_id"] == doc_id for s in exchange.result["sources"]):
-            db.delete(exchange)
-    db.delete(doc)
-    db.commit()
+        db.commit()
 
 
 class Question(BaseModel):
@@ -209,6 +280,7 @@ def question_text(body):
 
 @api.post("/demo/chat/ask")
 def demo(body: Question):
+    limits.throttle("samples", 60)
     docs = [d for d in samples() if not body.document_id or d.id == body.document_id]
     if not docs:
         raise HTTPException(404, "Sample not found.")
@@ -219,34 +291,42 @@ def demo(body: Question):
 def ask(
     body: Question, user=Depends(auth.current_user), db: Session = Depends(database)
 ):
-    docs = owned(db, user, body.document_id)
-    if not docs:
-        raise HTTPException(409, "Upload a document before asking a question.")
+    limits.throttle("question", 10, user.id, 40)
     q = question_text(body)
-    try:
-        result = pipeline.ask(q, docs, user.id, config.ENGINE, config.SEMANTIC)
-    except Exception as exc:
-        # Do not echo exception messages that might contain provider or document data.
-        print("Question failed:", type(exc).__name__)
-        raise HTTPException(
-            502,
-            "Check the selected model, connection and semantic settings, or use extract mode with semantic search off.",
-        ) from None
-    db.add(Exchange(owner=user.id, question=q, result=result))
-    db.flush()
-    older = (
-        select(Exchange.id)
-        .where(Exchange.owner == user.id)
-        .order_by(Exchange.id.desc())
-        .offset(50)
-    )
-    db.execute(delete(Exchange).where(Exchange.id.in_(older)))
-    db.commit()
+    with limits.heavy():
+        retention.lock_owner(db, user.id)
+        docs = owned(db, user, body.document_id)
+        if not docs:
+            raise HTTPException(409, "Upload a document before asking a question.")
+        try:
+            result = pipeline.ask(q, docs, user.id, config.ENGINE, config.SEMANTIC)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            print("Question failed", type(exc).__name__)
+            raise HTTPException(
+                502, "The workspace could not process the question. Try again."
+            ) from None
+        if config.PORTFOLIO and any(doc.created <= retention.cutoff() for doc in docs):
+            raise HTTPException(409, "A file expired. Refresh the workspace.")
+        db.add(Exchange(owner=user.id, question=q, result=result))
+        db.flush()
+        older = (
+            select(Exchange.id)
+            .where(Exchange.owner == user.id)
+            .order_by(Exchange.id.desc())
+            .offset(50)
+        )
+        db.execute(delete(Exchange).where(Exchange.id.in_(older)))
+        db.commit()
     return result
 
 
 @private.get("/chat/history")
 def history(user=Depends(auth.current_user), db: Session = Depends(database)):
+    if config.PORTFOLIO:
+        db.commit()
+        retention.expire(user.id)
     rows = db.scalars(
         select(Exchange).where(Exchange.owner == user.id).order_by(Exchange.id)
     )
@@ -257,6 +337,18 @@ def history(user=Depends(auth.current_user), db: Session = Depends(database)):
 def clear(user=Depends(auth.current_user), db: Session = Depends(database)):
     db.execute(delete(Exchange).where(Exchange.owner == user.id))
     db.commit()
+
+
+@private.delete("/account", status_code=204)
+def delete_account(user=Depends(auth.current_user), db: Session = Depends(database)):
+    with limits.heavy():
+        retention.lock_owner(db, user.id)
+        for doc in db.scalars(select(Document).where(Document.owner == user.id)):
+            retention.remove_document(db, doc)
+        db.execute(delete(Exchange).where(Exchange.owner == user.id))
+        db.flush()
+        db.delete(user)
+        db.commit()
 
 
 app.include_router(api)

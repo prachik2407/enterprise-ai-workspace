@@ -137,7 +137,9 @@ function Workspace({
   const [ready, setReady] = useState(false);
   const [library, setLibrary] = useState(false);
   const [menu, setMenu] = useState(false);
-  const [dialog, setDialog] = useState<"account" | "info" | "clear" | "">("");
+  const [dialog, setDialog] = useState<
+    "account" | "info" | "clear" | "deleteAccount" | ""
+  >("");
   const [view, setView] = useState<Preview>();
   const [remove, setRemove] = useState<Doc>();
   const [drag, setDrag] = useState(false);
@@ -145,6 +147,8 @@ function Workspace({
   const file = useRef<HTMLInputElement>(null);
   const end = useRef<HTMLDivElement>(null);
   const path = user ? "" : "/demo";
+  const [remaining, setRemaining] = useState<number>();
+  const [exampleReady, setExampleReady] = useState(false);
   const selected = docs.find((d) => d.id === filter);
   const mode = user ? info.answer_mode : "extract";
   const busy = !!pending || sending;
@@ -156,6 +160,36 @@ function Workspace({
     }
     setError(err instanceof Error ? err.message : "Something went wrong.");
   }
+  async function refreshUsage() {
+    if (user && info.portfolio) {
+      const usage = await api<{ remaining: number }>("/usage");
+      setRemaining(usage.remaining);
+    }
+  }
+  async function tryHandbook() {
+    setError("");
+    setSending(true);
+    try {
+      const doc = await api<Doc>("/documents/example", {});
+      setDocs((curr) => [doc, ...curr]);
+      select(doc.id);
+      setQuestion("How often can I work from home?");
+      setExampleReady(true);
+    } catch (e) {
+      handle(e);
+    } finally {
+      setSending(false);
+    }
+  }
+  async function deleteAccount() {
+    try {
+      await api("/account", undefined, "DELETE");
+      change(null);
+    } catch (e) {
+      handle(e);
+      setDialog("");
+    }
+  }
   async function sync() {
     const [files, chat] = await Promise.all([
       api<Doc[]>(path + "/documents"),
@@ -164,6 +198,7 @@ function Workspace({
     setDocs(files);
     setMessages(chat);
     setReady(true);
+    void refreshUsage().catch(handle);
   }
   useEffect(() => {
     void sync().catch(handle);
@@ -173,6 +208,7 @@ function Workspace({
   }, [messages, pending, library]);
   function select(id: string) {
     setFilter(id);
+    setExampleReady(false);
     setLibrary(false);
     setMenu(false);
     setView(undefined);
@@ -196,6 +232,8 @@ function Workspace({
       setQuestion(q);
     } finally {
       setPending("");
+      setExampleReady(false);
+      void refreshUsage().catch(handle);
       setTimeout(() => area.current?.focus(), 50);
     }
   }
@@ -222,7 +260,8 @@ function Workspace({
     const errors: string[] = [];
     for (const f of Array.from(list)) {
       try {
-        if (f.size > info.max_mb * 1024 * 1024) throw new Error("Over 8 MB.");
+        if (f.size > info.max_mb * 1024 * 1024)
+          throw new Error(`Over ${info.max_mb} MB.`);
         const data = new FormData();
         data.append("file", f);
         const doc = await api<Doc>("/documents/upload", data);
@@ -523,7 +562,21 @@ function Workspace({
           >
             <span className="pulse" />
             {modes[mode]}
+            {remaining !== undefined && (
+              <span
+                className="remaining"
+                title="AI requests left today. Resets at midnight UTC."
+              >
+                {" "}
+                · {remaining} left
+              </span>
+            )}
           </button>
+          {!user && info.portfolio && (
+            <button className="tryAI" onClick={choose}>
+              <Sparkles size={15} /> Try Azure AI
+            </button>
+          )}
           {!library && conversation && (
             <button
               className="icon"
@@ -565,8 +618,15 @@ function Workspace({
             </div>
             {user && (
               <p className="formats">
-                PDF, DOCX, TXT, MD, CSV or XLSX · 8 MB each · 15 files · First
-                spreadsheet tab only
+                PDF, DOCX, TXT, MD, CSV or XLSX · {info.max_mb} MB each ·{" "}
+                {info.max_docs} files · First spreadsheet tab only
+                {info.portfolio && (
+                  <>
+                    {" "}
+                    · Upload up to 3 files per day. Files and chats expire after
+                    24 hours. Use non-sensitive files only.
+                  </>
+                )}
               </p>
             )}
             {docs.map((d) => (
@@ -622,18 +682,39 @@ function Workspace({
                 {!user
                   ? "Explore the sample files and see where each answer comes from."
                   : !docs.length
-                    ? "Drop a file here or choose one from your computer."
+                    ? info.portfolio
+                      ? "Try a sample policy or upload a non-sensitive file. Relevant passages and questions go to Azure."
+                      : "Drop a file here or choose one from your computer."
                     : mode === "azure"
                       ? "Your question and relevant passages will be sent to Azure."
                       : "Ask across your library or choose one source below."}
               </p>
               {user && !docs.length && ready ? (
-                <button className="primary" onClick={choose} disabled={busy}>
-                  <Upload size={17} />
-                  Choose files
-                </button>
+                <div className="starter">
+                  {info.portfolio && (
+                    <button
+                      className="primary"
+                      disabled={busy}
+                      onClick={tryHandbook}
+                    >
+                      <BookOpen size={17} /> Try the handbook
+                    </button>
+                  )}
+                  <button
+                    disabled={busy}
+                    className={info.portfolio ? "secondaryFile" : "primary"}
+                    onClick={choose}
+                  >
+                    <Upload size={17} /> Choose files
+                  </button>
+                </div>
               ) : (
                 composer
+              )}
+              {exampleReady && (
+                <small className="hint">
+                  Press Enter to ask Azure, or edit the question first.
+                </small>
               )}
               {!!suggestions.length && (
                 <div className="examples">
@@ -660,7 +741,9 @@ function Workspace({
                 <small className="hint">
                   {selected?.columns.length
                     ? "Use numeric columns for calculations. Blank cells are skipped."
-                    : "PDF, DOCX, TXT, MD, CSV and XLSX · Up to 8 MB each"}
+                    : info.portfolio
+                      ? "3 files per day, including the sample · 5 MB each · Files and chats expire after 24 hours"
+                      : `PDF, DOCX, TXT, MD, CSV and XLSX · Up to ${info.max_mb} MB each`}
                 </small>
               )}
             </div>
@@ -723,6 +806,7 @@ function Workspace({
       {dialog === "account" && (
         <Account
           invite={info.invite_required}
+          portfolio={info.portfolio}
           close={() => setDialog("")}
           done={change}
         />
@@ -752,8 +836,37 @@ function Workspace({
               : "These examples use fictional data. Refreshing clears this chat."}{" "}
             {info.public_demo
               ? "The public demo only accepts sample files."
-              : "Sign in to use your own documents."}
+              : user
+                ? ""
+                : "Sign in to use your own documents."}
           </p>
+          {info.portfolio && (
+            <p>
+              Signed-in users get up to {info.daily_ai_limit} AI requests per
+              day, subject to a shared daily limit. Attempts count even if Azure
+              times out. Limits reset at midnight UTC. When AI is unavailable
+              the app can still show excerpts and calculate totals. Files and
+              chats expire after {info.retention_hours} hours. Only upload
+              non-sensitive files.
+            </p>
+          )}
+          {info.portfolio && user && (
+            <button className="link" onClick={() => setDialog("deleteAccount")}>
+              Delete my account and files
+            </button>
+          )}
+        </Dialog>
+      )}
+      {dialog === "deleteAccount" && (
+        <Dialog title="Delete account" close={() => setDialog("")}>
+          <h2>Delete your account?</h2>
+          <p>This permanently removes your account, files and chat history.</p>
+          <div className="actions">
+            <button onClick={() => setDialog("")}>Cancel</button>
+            <button className="primary danger" onClick={deleteAccount}>
+              Delete my account
+            </button>
+          </div>
         </Dialog>
       )}
       {view && (

@@ -1,28 +1,38 @@
 # Deployment and troubleshooting
 
-## Public portfolio demo
+## Deploy the sample workspace
 
-The included Docker image defaults to `PUBLIC_DEMO=true`. Only the three fixed samples can be queried. A visitor cannot register an account, upload a file, read a personal history or trigger a model bill. The guest conversation is kept in the browser tab until refresh.
+The [Blueprint](../render.yaml) defines one Docker web service. The image defaults to `PUBLIC_DEMO=true`. This exposes only the three fictional samples. Guest conversations stay in the browser tab until refresh.
 
-1. Push the source and merge your reviewed branch into the branch you want Render to deploy.
-2. In the [Render dashboard](https://dashboard.render.com/) choose **New → Blueprint**. Connect GitHub and choose the repository and branch containing the root `render.yaml`. Authorize only the repository you want to use.
-3. Review the plan before confirming. This blueprint requests one free Docker web service and no database or disk. If your account cannot use a free instance, review the quote before accepting any charge. Change the service name if necessary.
-4. Alternatively use **New → Web Service**, select the repository, choose **Docker**, keep the root at the repository top level, choose `./Dockerfile`, set `PUBLIC_DEMO=true`, choose the Free plan if available and set the health path to `/api/v1/health`. Use one deployment method.
-5. Open the assigned HTTPS URL in a private browser window. At `/api/v1/health`, look for `"public_demo":true`. Open the homepage and test the leave and revenue examples. Only after both work, add the actual URL to the GitHub About field and your CV.
+1. On Render, connect the GitHub repository under **New → Blueprint**. Select the branch containing the root `render.yaml`. For an existing Blueprint, use its current web service.
+2. Review the plan and deploy. Open the assigned HTTPS URL, then check `/api/v1/health` for `"public_demo":true`. Select the sales file and ask **Total Revenue**. Expect **450,000**.
+3. A [free service](https://render.com/docs/free) can sleep when idle. Allow time for it to wake before a demo. Local files on the container are temporary.
 
-[Free services](https://render.com/docs/free) can sleep after 15 minutes without traffic and lose local changes on spin-down, restart or redeployment. Open the demo before an interview. The sample documents are part of the image. They reload on startup.
+## Enable signed-in Azure RAG on the same service
 
-## Private hosted RAG
+Create a dedicated PostgreSQL database, preferably in the service region. In Render, open the service's **Environment** page. Set the following values there. Keep all credentials out of source control, screenshots, client code and build arguments.
 
-Use a **separate service** for this mode so that the public sample link remains independent. The following is an optional configuration for a limited, trusted audience. Hosted resources and LLM calls may cost money.
+| Variable | Setting |
+| --- | --- |
+| `DATABASE_URL` | Pooled Neon PostgreSQL connection URL with `sslmode=require` or stronger. The owner must be able to create tables in the new database. |
+| `SECRET_KEY` | A persistent random signing secret. Generate privately with `python -c "import secrets; print(secrets.token_urlsafe(48))"`. |
+| `COOKIE_SECURE` | `true` for HTTPS, supplied by the Blueprint |
+| `ALLOW_SIGNUPS` | `true` for open registration. Set a random `REGISTRATION_CODE` of at least 16 characters to require invitations. Existing accounts keep access. |
+| `ANSWER_MODE` · `SEMANTIC_SEARCH` | `azure` · `true` |
+| `AZURE_OPENAI_ENDPOINT` | HTTPS resource root, e.g. `https://<resource-name>.openai.azure.com/` |
+| `AZURE_OPENAI_CHAT_DEPLOYMENT` | Azure deployment name for a chat model such as GPT-4.1-mini |
+| `AZURE_OPENAI_API_KEY` | Private API key from that same resource |
+| `AI_DAILY_LIMIT` | `50` by default. Use `0` to pause generation and keep search, accounts and calculations available. |
+| `PUBLIC_DEMO` | Set to `false` last and deploy. Set back to `true` and redeploy for samples only. |
 
-- Create a Docker web service manually from the same repository. Use HTTPS and a separate persistent PostgreSQL database. Set the connection string as `DATABASE_URL` using the dashboard's secret settings. Use the provider's required TLS configuration. Do not use a production database for this demo.
-- Set `PUBLIC_DEMO=false`, `COOKIE_SECURE=true`, `SEMANTIC_SEARCH=false` and `ANSWER_MODE=azure`. Add the three Azure variables from the README. Keep them server-side. The bundled Docker image uses BM25 retrieval and omits the optional local machine-learning libraries.
-- Generate **two separate random values** by running `py -3.12 -c "import secrets; print(secrets.token_urlsafe(48))"` twice locally. Save one in `SECRET_KEY` and the other in `REGISTRATION_CODE`. The latter must be at least 16 characters on Render. Give it only to people allowed to create accounts. Changing the code affects future registrations. Existing accounts remain.
-- Test registration with a wrong code first. Register using the real code, upload fictional data, ask a question, inspect the numbered citation and delete the test file. Restart and confirm the account persists. Verify the actual bill and provider limits. Do not publish credentials in screenshots.
-- Keep public traffic on the sample service. Before broader use, add request throttling, cost limits, malware scanning, isolated parsing, database backups, audit logs, account recovery, schema migrations and a privacy review.
+Render enables the hosted safeguards automatically. The app creates four tables with the `eaw_portfolio_` prefix. The Docker build verifies pinned MiniLM files. Signed-in search uses BM25, ONNX MiniLM and a temporary Chroma index rebuilt from PostgreSQL. After deployment, check for `portfolio: true`, `answer_mode: azure`, `semantic: true` and `public_demo: false` in the health response. That checks configuration. To test Azure itself, register, choose **Try the handbook**, send the question and verify **RAG · Azure** and the source. Log in again to verify history.
 
-The Ollama default address points to the machine hosting FastAPI. A cloud server cannot reach a laptop through that address. Never expose the laptop's Ollama port to the internet.
+## Usage and data handling
+
+- Each UTC day allows 30 registrations, 60 uploads and 50 Azure attempts across the service by default. Each account gets 10 Azure attempts and three uploads per UTC day, with at most three files at a time and 5 MB per file. The example handbook counts as an upload. The server also limits short bursts of requests.
+- A model request reserves capacity before dispatch, including on timeout. Each reply is limited to 240 output tokens. Limits apply to this deployment only. Azure usage can cost money. Guest requests, spreadsheet calculations and questions with no retrieved evidence skip Azure. When capacity runs out or Azure fails, the app labels and shows the matching source excerpt.
+- The app stores extracted text and tables. Files and chats expire after 24 hours. History holds at most 50 exchanges per account. Expired data is cleaned up at startup, every 15 minutes while running and on selected account operations. Physical cleanup can be delayed while the service sleeps. Deleting a document also removes chats that cite it. **How it works → Delete account** removes the signed-in user's account, files and chats. Usage counters expire separately.
+- Use fictional, non-sensitive files. Questions and retrieved text go to Azure. This portfolio app has no email verification, password recovery or malware scanner. Use a unique password. Review provider retention policies before working with real company data.
 
 ## Local Docker smoke test
 
@@ -43,7 +53,7 @@ Open [localhost](http://127.0.0.1:8000). The container runs the sample-only prof
 | Login disappears after restart | The default signing key changes on restart. Sign in again or set a persistent random SECRET_KEY. Signing in elsewhere also replaces the previous session. |
 | Login disappears immediately | For plain HTTP on a local laptop set COOKIE_SECURE=false. Keep it true over hosted HTTPS. |
 | RAG mode is missing | The sample workspace always uses excerpts. Sign in, upload a file and check the mode badge and health endpoint. |
-| Model request fails | Check `ollama list`, confirm the local service is running, or check the Azure deployment name and endpoint. Retry with semantic search disabled to isolate a model installation problem. |
+| Model request fails | Check `ollama list`, confirm the local service is running, or check the Azure deployment name and endpoint. On Render, check the service logs for the error type and verify the Azure quota. |
 | Missing vector packages | Install the optional requirements into the project's own virtual environment. The first MiniLM query needs network access to download model weights. |
 | Duplicate document | Same-content uploads are rejected within the same account even under a different name. |
 | Cannot find a phrase | Check the extracted text in Document library, the file filter and the spelling. Try an explicit noun or enable semantic search. |

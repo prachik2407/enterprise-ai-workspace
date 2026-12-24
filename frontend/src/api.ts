@@ -5,6 +5,10 @@ export type Info = {
   answer_mode: string;
   semantic: boolean;
   max_mb: number;
+  portfolio: boolean;
+  max_docs: number;
+  retention_hours: number | null;
+  daily_ai_limit: number | null;
 };
 export type Doc = {
   id: string;
