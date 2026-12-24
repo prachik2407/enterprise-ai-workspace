@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: enterprise-ai-workspace
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: PUBLIC_DEMO
+        value: "true"
+      - key: COOKIE_SECURE
+        value: "true"

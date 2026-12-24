@@ -1,0 +1,21 @@
+**
+!Dockerfile
+!frontend/
+!frontend/package*.json
+!frontend/index.html
+!frontend/tsconfig.json
+!frontend/vite.config.ts
+!frontend/src/
+!frontend/src/**
+!backend/
+!backend/requirements.txt
+!backend/requirements.lock
+!backend/app/
+!backend/app/**
+!backend/samples/
+!backend/samples/People handbook.txt
+!backend/samples/Quarterly sales.csv
+!backend/samples/Travel policy.txt
+**/.env*
+**/__pycache__/
+**/*.pyc
