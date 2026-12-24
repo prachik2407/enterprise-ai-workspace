@@ -1,104 +1,144 @@
 # Enterprise AI Workspace
 
-Ask questions across documents, open the passages behind an answer, and calculate spreadsheet totals. The app has a sample workspace and a separate signed-in workspace for personal files.
+Ask questions about PDFs, policies and spreadsheets, then open the source behind each answer. The signed-in workspace supports **Azure OpenAI** for retrieval-augmented generation (RAG) and **hybrid search** with BM25 and MiniLM. **LangGraph** routes spreadsheet calculations directly to Python.
 
-![Enterprise AI Workspace with a question box, selectable sources and three suggested questions](docs/workspace.png)
+[Sample questions](#sample-questions) · [How it works](#how-it-works) · [Run locally](#run-locally) · [Deployment guide](docs/OPERATIONS.md)
 
-## Try it locally
+> **How often can I work from home?**
+>
+> You can work from home up to two days per week with manager approval.
+>
+> [People handbook.txt · Section 2](backend/samples/People%20handbook.txt#L4-L5) · Answer generated with Azure OpenAI GPT-4.1-mini
 
-Use **64-bit Python 3.12**. When running from a Git clone, also install **Node.js 22 with npm** to build the interface. The packaged ZIP includes a prebuilt interface. The first run downloads dependencies.
+![Enterprise AI Workspace showing the document library, source selector and sample questions](docs/workspace.png)
 
-| System | Run from the project root |
-| --- | --- |
-| Windows | Double-click **START-WINDOWS.cmd** or run `py -3.12 start.py` |
-| macOS or Linux | `python3.12 start.py` |
+## Sample questions
 
-Visit [the workspace](http://127.0.0.1:8000) and keep the terminal open. Stop it with **Ctrl+C**. The launcher creates a local virtual environment, installs the constrained Python dependencies, builds missing frontend assets, then starts one FastAPI server. Use `--build` to refresh the UI after editing it.
+The sample workspace uses [three fictional files](backend/samples). It returns source excerpts and calculations without an account, API key or model call. Select a file in the sidebar, ask a question, then expand the source to check the result.
 
-1. Ask **How many days of annual leave do I get?** and open the citation. The fictional handbook says 18 days.
-2. Ask **Total Revenue**. The result is 450,000 from four rows. **Average Orders** returns 56.25.
-3. Choose **Sign in or create account** for a separate personal workspace. Pick a new password. Upload a file from `backend/samples` or a non-sensitive document of your own. Select **All sources** to search everything in that account.
-4. For a negative check, select the travel policy and ask about annual leave. The app should not return the handbook passage.
-
-## Choose how answers are produced
-
-| Mode | What happens |
-| --- | --- |
-| Sample workspace | Uses only three fictional files. Returns direct excerpts or exact calculations. No account, model or key needed. |
-| Signed in, default | Searches your uploaded files using BM25 and quotes the best matching passage. Saves the latest 50 exchanges. |
-| Signed in, Ollama or Azure | LangChain sends up to four matching passages and the question to the selected model. The UI displays the generated text and evidence. |
-| Optional semantic search | Adds local MiniLM embeddings and Chroma cosine similarity to lexical retrieval. Usable with excerpts or generation. |
-
-### Run retrieval-augmented generation with Ollama
-
-1. Install [Ollama](https://ollama.com/download) and make sure its local service is running. Download [Qwen2.5 3B](https://ollama.com/library/qwen2.5:3b) with `ollama pull qwen2.5:3b`. The model is a separate download of about 1.9 GB.
-2. Stop the workspace and run `py -3.12 start.py --ollama`. On macOS/Linux replace `py -3.12` with `python3.12`.
-3. **Sign in** and upload `backend/samples/People handbook.txt`. Ask **How many days of paid annual leave do employees get?** A generated response carries the label **RAG · Ollama**. Expand the citation to check the wording.
-
-### Add MiniLM and Chroma
-
-Run these PowerShell commands after the first setup. Allow extra disk space and time for PyTorch and the model download. If using CPU-only PyTorch, follow the [official installer](https://pytorch.org/get-started/locally/) for your platform first.
-
-```powershell
-.\.venv\Scripts\python.exe -m pip install -r backend\requirements-semantic.txt
-py -3.12 start.py --ollama --semantic
-```
-
-On macOS/Linux use `.venv/bin/python -m pip install -r backend/requirements-semantic.txt` and `python3.12 start.py --ollama --semantic`. Sign in and ask **Can I work from home?** against the handbook. The remote-work passage mentions two days a week with approval. The first semantic query indexes missing passages. Keep the semantic packages installed while using that index, including for document deletion.
-
-### Use Azure instead
-
-Copy `backend/.env.example` to `backend/.env`. Set `ANSWER_MODE=azure`, a fresh `AZURE_OPENAI_API_KEY`, the HTTPS resource root as `AZURE_OPENAI_ENDPOINT` and your deployment name as `AZURE_OPENAI_CHAT_DEPLOYMENT`. Run the launcher without the Ollama flag. The adapter uses the [Azure OpenAI v1 API](https://docs.langchain.com/oss/python/integrations/chat/azure_chat_openai). Questions and retrieved excerpts are sent to Azure. Check permissions and costs before use. Keep keys out of the frontend and Git.
+| Selected source | Question | What to check |
+| --- | --- | --- |
+| People handbook.txt | How often can I work from home? | Section 2 allows up to two days per week with manager approval. |
+| [Quarterly sales.csv](backend/samples/Quarterly%20sales.csv) | Total Revenue | **450,000** across four regions. |
+| Quarterly sales.csv | Average Orders | **56.25** across the same four rows. |
+| [Travel policy.txt](backend/samples/Travel%20policy.txt) | How many days of annual leave do I get? | **No match**. Switch to the handbook and try again to find the 18-day policy. |
 
 ## How it works
 
-```mermaid
-flowchart TD
-  A["Signed-in question"] --> B["Filter by account and selected file"]
-  B --> C{"LangGraph router"}
-  C -->|Whole-column operation| D["Decimal calculation over all rows"]
-  C -->|Document question| E["BM25 and optional MiniLM search"]
-  E --> F{"Matching evidence?"}
-  F -->|No| G["No match"]
-  F -->|Yes| H["Direct quote or LangChain model call"]
-  D --> I["Answer with source details"]
-  H --> I
+The [React and TypeScript interface](frontend/src/App.tsx) lets users search one file or all their files. [FastAPI](backend/app/main.py) checks document ownership and passes the selected files to a [LangGraph workflow](backend/app/ai/pipeline.py).
+
+- **Document search.** The [parser](backend/app/parsers.py) preserves page, section and row references. LangChain splits long passages. [Retrieval](backend/app/ai/retrieval.py) ranks passages using BM25 and keyword coverage. Enabling hybrid search adds similarity scores from local MiniLM embeddings stored in [ChromaDB](backend/app/ai/vectorstores/chroma_store.py).
+- **Answers and citations.** In Azure mode, the model receives the question and up to four matching passages. If retrieval finds no evidence, the workflow skips generation and returns **No match**. If a reply omits citations or cites an unknown passage, the app shows the top excerpt for review. Open the citation to verify the claim.
+- **Spreadsheet calculations.** The [calculator](backend/app/ai/tables.py) uses Python's `Decimal` to compute sums, averages, minima and maxima for a named numeric column. It skips blank cells and reports the number of values used. Only whole-column operations are supported.
+
+Signed-in users have separate document libraries and question histories. [Authentication](backend/app/auth.py) uses JWTs in HTTP-only cookies. Data is stored in SQLite by default, with PostgreSQL available via `DATABASE_URL`. Each question is evaluated independently.
+
+## Run locally
+
+<details>
+<summary><strong>Start the workspace without an API key</strong></summary>
+
+Use 64-bit Python 3.12 and Node.js 22 with npm. Clone the repository and run the launcher from its root.
+
+```sh
+git clone https://github.com/prachik2407/enterprise-ai-workspace.git
+cd enterprise-ai-workspace
 ```
 
-- **React, TypeScript and Vite** provide file selection, previews, uploads, citations and session controls. FastAPI serves both the compiled interface and the API.
-- **LangChain** splits each page, paragraph or section into chunks up to 900 characters with up to 140 characters of overlap. Source labels survive the split. **LangGraph** chooses a deterministic calculation or a retrieval path.
-- **Retrieval** combines BM25, token coverage and optional cosine similarity. MiniLM produces 384-dimensional vectors. Chroma searches only the requested account and allowed file IDs. The relational database supplies the source text.
-- **Grounding** skips generation when retrieval returns nothing. Missing or out-of-range bracketed citations trigger an explicitly labelled excerpt. Valid citation numbers do not guarantee a correct answer. Verify important claims against the evidence.
-- **Tables** support sum, average, minimum and maximum on one named numeric column. Use plain numbers. Empty cells are skipped and fractional answers display two decimals. The app does not execute model-generated code or support arbitrary filtered calculations.
-- **Persistence** uses SQLite under `backend/storage` by default. For PostgreSQL use a fresh database and set `DATABASE_URL` to its PostgreSQL URL. SQLAlchemy creates new `eaw_*` tables on startup. The original uploaded bytes are discarded after parsing. Extracted text, tabular values and saved answers remain on the server.
-
-## Hosting and development
-
-See [deployment and troubleshooting](docs/OPERATIONS.md). The included [Render Blueprint](render.yaml) runs a **sample-only** Docker service by default. Private accounts and model calls are disabled on that path.
-
-| Entry point | Purpose |
+| Platform | Start the workspace |
 | --- | --- |
-| `backend/app/main.py` | Routes, file ownership checks and history |
-| `backend/app/auth.py` | Password hashing and HTTP-only JWT sessions |
-| `backend/app/parsers.py` | File parsing and source locations |
-| `backend/app/ai/pipeline.py` | LangGraph, prompt, providers and citation checks |
-| `backend/app/ai/retrieval.py` | Ranking and retrieval thresholds |
-| `frontend/src/App.tsx` | Workspace and document library |
-| `/docs` and `/api/v1/health` | Interactive API reference and active modes |
+| Windows | `py -3.12 start.py` or double-click `START-WINDOWS.cmd` |
+| macOS or Linux | `python3.12 start.py` |
 
-Run tests from the root after setup.
+The first run creates `.venv`, installs the backend dependencies and builds the frontend. Open [the workspace](http://127.0.0.1:8000) and try the sample questions. Stop the server with **Ctrl+C** before changing modes.
+
+</details>
+
+<details>
+<summary><strong>Configure Azure OpenAI for signed-in users</strong></summary>
+
+Complete the local setup above. If `backend/.env` does not exist, copy [backend/.env.example](backend/.env.example) to `backend/.env`. Edit the following values there. Use the Azure OpenAI resource root and the deployment name from your Azure project.
+
+```dotenv
+PUBLIC_DEMO=false
+ANSWER_MODE=azure
+AZURE_OPENAI_ENDPOINT=https://<resource-name>.openai.azure.com/
+AZURE_OPENAI_CHAT_DEPLOYMENT=<deployment-name>
+AZURE_OPENAI_API_KEY=<your-private-key>
+```
+
+Keep the key on the backend and keep `.env` out of Git. Azure receives the question and retrieved passages. Model requests can incur charges.
+
+Restart the launcher, sign in and upload [People handbook.txt](backend/samples/People%20handbook.txt) to your personal library. Select it and ask the remote-work question above. Look for **RAG · Azure** and expand the citation. The guest workspace always uses excerpts.
+
+</details>
+
+<details>
+<summary><strong>Enable hybrid search with MiniLM and ChromaDB</strong></summary>
+
+After the first local run, install the optional packages once. Start with `--semantic` each time you want hybrid search.
+
+**Windows PowerShell**
 
 ```powershell
-cd backend
-..\.venv\Scripts\python.exe -m unittest discover -s tests -v
-..\.venv\Scripts\python.exe -m tests.check_public
-cd ..\frontend
-npm ci
-npm run build
+.\.venv\Scripts\python.exe -m pip install -r backend\requirements-semantic.txt -c backend\requirements.lock
+py -3.12 start.py --semantic
 ```
 
-For live UI editing run `npm run dev` in `frontend` while the API runs on port 8000. Vite proxies API requests to the backend. The [CI workflow](.github/workflows/checks.yml) runs tests, compiles the frontend, builds Docker and checks its health endpoint.
+**macOS or Linux**
 
-## Practical limits
+```sh
+.venv/bin/python -m pip install -r backend/requirements-semantic.txt -c backend/requirements.lock
+python3.12 start.py --semantic
+```
 
-This is a portfolio application for small workspaces. Files are limited to 8 MB each and 15 files per account. Supported inputs are text PDFs up to 150 pages, DOCX, UTF-8 TXT, Markdown, CSV and the first worksheet of XLSX. Scans require OCR beforehand. Tables allow 2,000 data rows and 40 columns. Save calculated values before importing formulas. Each question is independent. History is for review. Storage is unencrypted at the application layer. Avoid confidential data.
+The first semantic query downloads MiniLM and indexes missing passages locally. Keep the packages installed while the index is in use. With Azure and hybrid search enabled, [the health endpoint](http://127.0.0.1:8000/api/v1/health) reports `"answer_mode": "azure"` and `"semantic": true`.
+
+</details>
+
+<details>
+<summary>Optional local generation with Ollama</summary>
+
+With Ollama running locally, run `ollama pull qwen2.5:3b` once. Start the app with `py -3.12 start.py --ollama` on Windows or `python3.12 start.py --ollama` on macOS or Linux. Sign in to use the local model.
+
+</details>
+
+## Deployment and testing
+
+The [Render Blueprint](render.yaml) runs the [Docker image](Dockerfile) with `PUBLIC_DEMO=true`. This configuration serves only the sample files. It disables registration, uploads and model calls. No Azure credentials are needed for the public demo. The [operations guide](docs/OPERATIONS.md) covers deployment, private hosting and troubleshooting.
+
+[GitHub Actions](.github/workflows/checks.yml) runs the backend tests, checks the public demo, builds the frontend and Docker image, then verifies the running container's health endpoint and homepage.
+
+<details>
+<summary>Run the checks locally after setup</summary>
+
+From the repository root, activate `.venv` with `.\.venv\Scripts\Activate.ps1` in PowerShell or `source .venv/bin/activate` in Bash. Then run the following commands.
+
+```sh
+cd backend
+python -m unittest discover -s tests -v
+python -m tests.check_public
+cd ../frontend
+npm ci
+npm run build
+cd ..
+```
+
+To try the public configuration with Docker, stop the local server first.
+
+```sh
+docker build -t enterprise-workspace .
+docker run --rm -p 127.0.0.1:8000:8000 enterprise-workspace
+```
+
+</details>
+
+## File support and limits
+
+- Upload up to 15 files per account, each up to 8 MB. Use non-sensitive data. The application does not encrypt stored document text.
+- Text-based PDFs up to 150 pages, DOCX, TXT and Markdown are supported. Scanned PDFs require OCR before upload.
+- CSV and XLSX files support up to 2,000 data rows and 40 columns. For XLSX, the app reads the first worksheet. Save formula results before importing.
+
+[Third-party notices](THIRD_PARTY_NOTICES.md)
+
+
