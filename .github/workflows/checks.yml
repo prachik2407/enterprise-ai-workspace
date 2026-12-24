@@ -23,7 +23,37 @@ jobs:
         working-directory: frontend
       - run: docker build -t enterprise-workspace .
       - name: Smoke test the container
+        shell: bash
+        timeout-minutes: 2
         run: |
-          docker run -d --name eaw -p 8000:8000 enterprise-workspace
-          curl --retry 12 --retry-connrefused --retry-delay 2 -fsS http://localhost:8000/api/v1/health | grep '"public_demo":true'
-          curl -fsS http://localhost:8000/ | grep 'Enterprise AI Workspace'
+          set -euo pipefail
+          base=http://127.0.0.1:8000
+          docker run -d --name eaw -p 127.0.0.1:8000:8000 enterprise-workspace
+          cleanup() {
+            result=$?
+            if (( result != 0 )); then
+              docker logs --tail 150 eaw || true
+            fi
+            docker rm -f eaw >/dev/null || true
+            exit "$result"
+          }
+          trap cleanup EXIT
+
+          # Docker can accept connections before Uvicorn starts serving HTTP.
+          deadline=$((SECONDS + 60))
+          until health=$(curl -fsS --max-time 3 "$base/api/v1/health"); do
+            if [[ "$(docker inspect -f '{{.State.Running}}' eaw)" != true ]]; then
+              echo "::error::The container stopped before the API was ready."
+              exit 1
+            fi
+            if (( SECONDS >= deadline )); then
+              echo "::error::The API did not become ready within 60 seconds."
+              exit 1
+            fi
+            sleep 2
+          done
+
+          echo "Checking the public demo configuration"
+          jq -es 'length == 1 and .[0].status == "ok" and .[0].public_demo == true' <<< "$health"
+          echo "Checking the homepage"
+          curl -fsS --max-time 10 "$base/" | grep -F 'Enterprise AI Workspace'
