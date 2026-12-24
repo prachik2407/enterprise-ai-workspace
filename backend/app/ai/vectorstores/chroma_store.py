@@ -1,82 +1,75 @@
-from typing import Any
+"""Optional local MiniLM vector index. SQL controls which IDs can be returned."""
 
-import chromadb
+from functools import lru_cache
+from threading import RLock
 
-from app.ai.vectorstores.base import VectorStore
+from app import config
+
+index_lock = RLock()
 
 
-class ChromaVectorStore(VectorStore):
-    """ChromaDB implementation of the vector store."""
+@lru_cache(maxsize=1)
+def model():
+    from app.ai.embeddings.huggingface_embeddings import HuggingFaceEmbeddingService
 
-    def __init__(
-        self,
-        persist_directory: str = "storage/chroma",
-        collection_name: str = "documents",
-    ) -> None:
-        self.client = chromadb.PersistentClient(
-            path=persist_directory
-        )
+    return HuggingFaceEmbeddingService("sentence-transformers/all-MiniLM-L6-v2")
 
-        self.collection = self.client.get_or_create_collection(
-            name=collection_name
-        )
 
-    def add_documents(
-        self,
-        texts: list[str],
-        embeddings: list[list[float]],
-        metadatas: list[dict[str, Any]],
-        ids: list[str],
-    ) -> None:
-        """Add document chunks and their embeddings to Chroma."""
+@lru_cache(maxsize=1)
+def collection():
+    import chromadb
+    from chromadb.config import Settings
 
-        self.collection.add(
-            ids=ids,
-            documents=texts,
-            embeddings=embeddings,
-            metadatas=metadatas,
-        )
+    client = chromadb.PersistentClient(
+        path=str(config.DATA / "chroma"), settings=Settings(anonymized_telemetry=False)
+    )
+    col = client.get_or_create_collection(
+        "eaw_minilm_v1", embedding_function=None, metadata={"hnsw:space": "cosine"}
+    )
+    return col
 
-    def search(
-        self,
-        query_embedding: list[float],
-        top_k: int = 5,
-        user_id: str | None = None,
-    ) -> list[dict[str, Any]]:
-        """Search for the most similar document chunks."""
 
-        where = None
+def remove(owner, doc_id):
+    with index_lock:
+        col = collection()
+        col.delete(where={"$and": [{"owner": owner}, {"document": doc_id}]})
 
-        if user_id is not None:
-            where = {"user_id": user_id}
 
-        results = self.collection.query(
-            query_embeddings=[query_embedding],
-            n_results=top_k,
-            where=where,
-        )
+def nearest(owner, passages):
+    """Index missing passages on first query. Never use text from Chroma as an answer."""
+    with index_lock:
+        encoder, col = model(), collection()
+        for doc_id in {p["document_id"] for p in passages}:
+            where = {"$and": [{"owner": owner}, {"document": doc_id}]}
+            present = set(col.get(where=where, include=[])["ids"])
+            missing = [
+                p
+                for p in passages
+                if p["document_id"] == doc_id and p["key"] not in present
+            ]
+            for start in range(0, len(missing), 64):
+                batch = missing[start : start + 64]
+                embeddings = encoder.embed_texts([p["text"] for p in batch])
+                col.upsert(
+                    ids=[p["key"] for p in batch],
+                    embeddings=embeddings,
+                    metadatas=[{"owner": owner, "document": doc_id} for _ in batch],
+                )
+        return encoder, col
 
-        documents = results.get("documents", [[]])[0]
-        metadatas = results.get("metadatas", [[]])[0]
-        distances = results.get("distances", [[]])[0]
-        ids = results.get("ids", [[]])[0]
 
-        return [
-            {
-                "id": ids[index],
-                "text": documents[index],
-                "metadata": metadatas[index],
-                "distance": distances[index],
-            }
-            for index in range(len(documents))
-        ]
-
-    def delete_document(
-        self,
-        document_id: str,
-    ) -> None:
-        """Delete all chunks belonging to a document."""
-
-        self.collection.delete(
-            where={"document_id": document_id}
-        )
+def search(owner, passages, question):
+    model, col = nearest(owner, passages)
+    docs = list({p["document_id"] for p in passages})
+    results = col.query(
+        query_embeddings=[model.embed_text(question)],
+        n_results=min(8, len(passages)),
+        where={"$and": [{"owner": owner}, {"document": {"$in": docs}}]},
+        include=["distances"],
+    )
+    allowed = {p["key"] for p in passages}
+    return {
+        key: max(0, 1 - dist)
+        for key, dist in zip(results["ids"][0], results["distances"][0])
+        if key in allowed and dist <= 0.58
+    }

@@ -1,30 +1,36 @@
-# Environment variables
-backend/.env
-backend/.env.*
-!backend/.env.example
-
-# Python
-__pycache__/
-*.py[cod]
+# Environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+*.log
 .venv/
 venv/
-
-# Node
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+# User content, databases and local models
+storage/
+uploads/
+chroma/
+*.db*
+*.sqlite*
+*.zip
+*.gguf
+models/
+# Rebuilt by Docker
 node_modules/
-
-# IDE
+dist/
+*.tsbuildinfo
+# Local tools
 .vscode/
 .idea/
-
-# Local storage
-backend/storage/
-
-# ChromaDB
-backend/storage/chroma/
-
-# Logs
-*.log
-
-# OS
 .DS_Store
 Thumbs.db
+prepare_github.py

@@ -1,6 +1,6 @@
-from app.ai.chunking.text_chunker import TextChunk
-
 from langchain_text_splitters import RecursiveCharacterTextSplitter
+
+from app.ai.chunking.text_chunker import TextChunk
 
 
 class LangChainTextChunker:
@@ -18,9 +18,7 @@ class LangChainTextChunker:
             raise ValueError("chunk_overlap cannot be negative")
 
         if chunk_overlap >= chunk_size:
-            raise ValueError(
-                "chunk_overlap must be smaller than chunk_size"
-            )
+            raise ValueError("chunk_overlap must be smaller than chunk_size")
 
         self.chunk_size = chunk_size
         self.chunk_overlap = chunk_overlap

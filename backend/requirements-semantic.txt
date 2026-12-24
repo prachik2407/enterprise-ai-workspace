@@ -1,0 +1,4 @@
+-r requirements.txt
+langchain-huggingface>=1.0,<2
+sentence-transformers>=5,<6
+chromadb>=1.5,<2
