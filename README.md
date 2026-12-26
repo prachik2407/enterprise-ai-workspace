@@ -2,7 +2,7 @@
 
 Ask questions about PDFs, policies and spreadsheets, then open the source behind each answer. The signed-in workspace supports **Azure OpenAI** for retrieval-augmented generation (RAG) and **hybrid search** with BM25 and MiniLM. **LangGraph** routes spreadsheet calculations directly to Python.
 
-[**Open the live workspace**](https://enterprise-ai-workspace-ha8b.onrender.com/) · [Sample questions](#sample-questions) · [How it works](#how-it-works) · [Run locally](#run-locally) · [Deployment guide](docs/OPERATIONS.md)
+[**Open the live workspace**](https://enterprise-ai-workspace-ha8b.onrender.com/) · [Agensi skill](#agensi-skill) · [Sample questions](#sample-questions) · [How it works](#how-it-works) · [Run locally](#run-locally) · [Deployment guide](docs/OPERATIONS.md)
 
 **Try Azure AI** → create an account → **Try the handbook** → send the suggested question. Expand the citation to compare the answer with section 2. You can also upload a non-sensitive document of your own. Guests can search the samples and calculate spreadsheet totals without signing in.
 
@@ -26,6 +26,14 @@ The sample workspace uses [three fictional files](backend/samples). It returns s
 | [Quarterly sales.csv](backend/samples/Quarterly%20sales.csv) | Total Revenue | **450,000** across four regions. |
 | Quarterly sales.csv | Average Orders | **56.25** across the same four rows. |
 | [Travel policy.txt](backend/samples/Travel%20policy.txt) | How many days of annual leave do I get? | **No match**. Switch to the handbook and try again to find the 18-day policy. |
+
+## Agensi skill
+
+[**Policy and Spreadsheet Checks**](https://www.agensi.io/skills/policy-and-spreadsheet-checks) adapts the workspace's policy lookup and spreadsheet calculations for AI agents that can run Python 3.10+. You can try the built-in demo without uploading a file or signing in to the workspace.
+
+> Run the hotel expense demo. Which claims exceed the nightly limit, and by how much?
+
+The sample policy allows **₹4,500 per night** including taxes. Two of the five claims exceed the limit. **J03** is ₹600 over and **J05** is ₹250 over, for a combined excess of **₹850**.
 
 ## How it works
 
